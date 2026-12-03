@@ -20,6 +20,8 @@ makes the build reproducible. The Mobautom app consumes the resulting AAR.
 patches/00-upstream-camoufox/   24 upstream Camoufox patches, unmodified
 patches/10-android-adaptations.patch
                                 our changes on top of the upstream set
+patches/11-worker-languages.patch
+                                keep worker navigator.language(s) coherent
 camoucfg/                       MaskConfig/json/MouseTrajectories headers
 fonts/                          open fonts bundled for the Linux identity
 webgl/                          fpgen WebGL profiles (Windows, macOS, Linux)
@@ -59,8 +61,9 @@ with the equivalent toolchain.
 ```
 
 The script applies the upstream patches, copies `camoucfg/` and `fonts/`,
-applies `10-android-adaptations.patch`, installs the `mozconfig`, runs
-`./mach build` and publishes the AAR to `mavenLocal`.
+applies `10-android-adaptations.patch` and `11-worker-languages.patch`,
+installs the `mozconfig`, runs `./mach build` and publishes the AAR to
+`mavenLocal`.
 
 Use `./scripts/build.sh --fresh` to delete and re-clone the source tree first
 (destructive).
@@ -80,6 +83,9 @@ obj-aarch64-unknown-linux-android/gradle/maven/org/mozilla/geckoview/geckoview-d
   environment variable alone only reaches the parent process.
 - `dom/base/Navigator.cpp`: `navigator.languages`, `maxTouchPoints` and
   `buildID` read from the identity.
+- `dom/workers/WorkerNavigator.cpp`: `navigator.language` and
+  `navigator.languages` read the same identity, so main-thread and worker
+  fingerprint values cannot diverge.
 - `dom/base/ScreenOrientation.cpp`: orientation derived from the configured
   screen size.
 - `dom/canvas/ClientWebGLContext.cpp`: `gl.RENDERER` reports the configured GPU.

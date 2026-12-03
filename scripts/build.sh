@@ -15,6 +15,7 @@ SRC="${SRC:-$ROOT/../mozilla-camoufox}"
 TAG="${TAG:-FIREFOX_150_0_2_RELEASE}"
 UPSTREAM="$ROOT/patches/00-upstream-camoufox"
 ADAPT="$ROOT/patches/10-android-adaptations.patch"
+WORKER_LANGUAGES="$ROOT/patches/11-worker-languages.patch"
 FIREFOX_REPO="https://hg.mozilla.org/releases/mozilla-release"
 
 if [[ "${1:-}" == "--fresh" ]]; then
@@ -64,6 +65,9 @@ cp "$ROOT"/fonts/*.ttf mobile/android/fonts/
 
 echo "Applying Android adaptations"
 patch -p1 -i "$ADAPT"
+
+echo "Applying worker language consistency"
+patch -p1 -i "$WORKER_LANGUAGES"
 
 echo "Installing mozconfig"
 cp "$ROOT/mozconfig" mozconfig

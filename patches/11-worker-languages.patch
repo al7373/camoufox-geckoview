@@ -1,0 +1,54 @@
+--- a/dom/workers/WorkerNavigator.h
++++ b/dom/workers/WorkerNavigator.h
+@@ -84,14 +84,9 @@
+ 
+   bool TaintEnabled() const { return false; }
+ 
+-  void GetLanguage(nsString& aLanguage) const {
+-    MOZ_ASSERT(mProperties.mLanguages.Length() >= 1);
+-    aLanguage.Assign(mProperties.mLanguages[0]);
+-  }
++  void GetLanguage(nsString& aLanguage) const;
+ 
+-  void GetLanguages(nsTArray<nsString>& aLanguages) const {
+-    aLanguages = mProperties.mLanguages.Clone();
+-  }
++  void GetLanguages(nsTArray<nsString>& aLanguages) const;
+ 
+   void GetUserAgent(nsString& aUserAgent, CallerType aCallerType,
+                     ErrorResult& aRv) const;
+--- a/dom/workers/WorkerNavigator.cpp
++++ b/dom/workers/WorkerNavigator.cpp
+@@ -122,6 +122,32 @@
+ void WorkerNavigator::SetLanguages(const nsTArray<nsString>& aLanguages) {
+   WorkerNavigator_Binding::ClearCachedLanguagesValue(this);
+   mProperties.mLanguages = aLanguages.Clone();
++}
++
++void WorkerNavigator::GetLanguage(nsString& aLanguage) const {
++  // Camoufox: configured language list must also reach worker contexts.
++  if (auto configured = MaskConfig::GetStringList("navigator.languages");
++      !configured.empty()) {
++    aLanguage.Assign(NS_ConvertUTF8toUTF16(configured.front()));
++    return;
++  }
++
++  MOZ_ASSERT(mProperties.mLanguages.Length() >= 1);
++  aLanguage.Assign(mProperties.mLanguages[0]);
++}
++
++void WorkerNavigator::GetLanguages(nsTArray<nsString>& aLanguages) const {
++  // Camoufox: configured language list must also reach worker contexts.
++  if (auto configured = MaskConfig::GetStringList("navigator.languages");
++      !configured.empty()) {
++    aLanguages.Clear();
++    for (const auto& language : configured) {
++      aLanguages.AppendElement(NS_ConvertUTF8toUTF16(language));
++    }
++    return;
++  }
++
++  aLanguages = mProperties.mLanguages.Clone();
+ }
+ 
+ void WorkerNavigator::GetAppVersion(nsString& aAppVersion,

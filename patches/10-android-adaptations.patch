@@ -1,0 +1,398 @@
+--- a/camoucfg/MaskConfig.hpp
++++ b/camoucfg/MaskConfig.hpp
+@@ -16,6 +16,8 @@
+ #include <mutex>
+ #include <variant>
+ #include <cstddef>
++#include <fstream>
++#include <sstream>
+ #include <vector>
+ #include <algorithm>
+ 
+@@ -46,6 +48,33 @@
+ #endif
+ }
+ 
++
++// GeckoView content processes do not inherit the app process environment, so
++// the identity is also written to a file shared by all app processes. The
++// package name comes from /proc/self/cmdline (strip the ":geckoview" suffix).
++inline std::optional<std::string> get_android_config_file() {
++#ifndef _WIN32
++  std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
++  if (!cmdline) return std::nullopt;
++  std::string package;
++  std::getline(cmdline, package, '\0');
++  if (package.empty()) return std::nullopt;
++  auto colon = package.find(':');
++  if (colon != std::string::npos) package.resize(colon);
++  const char* roots[] = {"/data/user/0/", "/data/data/"};
++  for (const char* root : roots) {
++    std::ifstream file(std::string(root) + package + "/files/camoufox.json",
++                       std::ios::binary);
++    if (file) {
++      std::ostringstream buffer;
++      buffer << file.rdbuf();
++      return buffer.str();
++    }
++  }
++#endif
++  return std::nullopt;
++}
++
+ inline const nlohmann::json& GetJson() {
+   static std::once_flag initFlag;
+   static nlohmann::json jsonConfig;
+@@ -67,6 +96,12 @@
+       // Check for the original CAMOU_CONFIG as fallback
+       auto originalConfig = get_env_utf8("CAMOU_CONFIG");
+       if (originalConfig) jsonString = *originalConfig;
++    }
++
++    if (jsonString.empty()) {
++      // Android: read the identity file written by the app for all processes.
++      auto fileConfig = get_android_config_file();
++      if (fileConfig) jsonString = *fileConfig;
+     }
+ 
+     if (jsonString.empty()) {
+--- a/dom/base/Navigator.cpp
++++ b/dom/base/Navigator.cpp
+@@ -118,17 +118,6 @@
+ #include "mozilla/webgpu/Instance.h"
+ 
+ 
+-// Camoufox: Lazy initialization for global timezone config.
+-// Cannot use static init because SpiderMonkey may not be ready yet.
+-static void EnsureGlobalTimezoneInitialized() {
+-  static bool sInitialized = false;
+-  if (sInitialized) return;
+-  sInitialized = true;
+-  if (auto tz = MaskConfig::GetString("timezone")) {
+-    nsJSUtils::SetTimeZoneOverride(tz.value().c_str());
+-  }
+-}
+-
+ namespace mozilla::dom {
+ 
+ static const nsLiteralCString kVibrationPermissionType = "vibration"_ns;
+@@ -437,6 +426,16 @@
+ }
+ 
+ void Navigator::GetLanguages(nsTArray<nsString>& aLanguages) {
++  // Camoufox: configured language list takes priority over the accept languages.
++  if (auto configured = MaskConfig::GetStringList("navigator.languages");
++      !configured.empty()) {
++    aLanguages.Clear();
++    for (const auto& language : configured) {
++      aLanguages.AppendElement(NS_ConvertUTF8toUTF16(language));
++    }
++    return;
++  }
++
+   BrowsingContext* bc = mWindow ? mWindow->GetBrowsingContext() : nullptr;
+   if (bc) {
+     const nsCString& languageOverride = bc->Top()->GetLanguageOverride();
+@@ -458,7 +457,6 @@
+ 
+ void Navigator::GetPlatform(nsAString& aPlatform, CallerType aCallerType,
+                             ErrorResult& aRv) const {
+-  EnsureGlobalTimezoneInitialized();
+   // Camoufox: per-context navigator platform
+   if (mWindow) {
+     uint32_t userContextId = 0;
+@@ -681,6 +679,14 @@
+ 
+ void Navigator::GetBuildID(nsAString& aBuildID, CallerType aCallerType,
+                            ErrorResult& aRv) const {
++  // Camoufox: configured build id, coherent with the identity.
++  if (aCallerType != CallerType::System) {
++    if (auto value = MaskConfig::GetString("navigator.buildID")) {
++      aBuildID.Assign(NS_ConvertUTF8toUTF16(value.value()));
++      return;
++    }
++  }
++
+   if (aCallerType != CallerType::System) {
+     // If fingerprinting resistance is on, we will spoof this value. See
+     // nsRFPService.h for details about spoofed values.
+@@ -757,7 +763,6 @@
+ }
+ 
+ uint64_t Navigator::HardwareConcurrency() {
+-  EnsureGlobalTimezoneInitialized();
+   // Camoufox: per-context hardware concurrency
+   if (mWindow) {
+     uint32_t userContextId = 0;
+@@ -973,6 +978,13 @@
+ //*****************************************************************************
+ 
+ uint32_t Navigator::MaxTouchPoints(CallerType aCallerType) {
++  // Camoufox: configured touch capability (desktop identities report 0).
++  if (aCallerType != CallerType::System) {
++    if (auto configured = MaskConfig::GetUint32("navigator.maxTouchPoints")) {
++      return configured.value();
++    }
++  }
++
+   nsIDocShell* docshell = GetDocShell();
+   BrowsingContext* bc = docshell ? docshell->GetBrowsingContext() : nullptr;
+ 
+--- a/dom/base/ScreenOrientation.cpp
++++ b/dom/base/ScreenOrientation.cpp
+@@ -12,6 +12,7 @@
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/dom/Event.h"
+ #include "mozilla/dom/Promise.h"
++#include "MaskConfig.hpp"
+ #include "nsContentUtils.h"
+ #include "nsGlobalWindowInner.h"
+ #include "nsIDocShell.h"
+@@ -721,6 +722,14 @@
+ 
+ OrientationType ScreenOrientation::GetType(CallerType aCallerType,
+                                            ErrorResult& aRv) const {
++  // Camoufox: keep the orientation consistent with the configured screen.
++  if (auto width = MaskConfig::GetInt32("screen.width"),
++      height = MaskConfig::GetInt32("screen.height");
++      width && height) {
++    return *width >= *height ? OrientationType::Landscape_primary
++                             : OrientationType::Portrait_primary;
++  }
++
+   Document* doc = GetResponsibleDocument();
+   BrowsingContext* bc = doc ? doc->GetBrowsingContext() : nullptr;
+   if (!bc) {
+--- a/dom/base/nsGlobalWindowInner.cpp
++++ b/dom/base/nsGlobalWindowInner.cpp
+@@ -7836,11 +7836,6 @@
+     TimezoneManager::SetTimezone(0, timezone);
+   }
+ 
+-  // Set global process-wide timezone as ultimate fallback.
+-  // Per-realm overrides (windows + dedicated workers) take priority.
+-  // Shared/service workers without per-realm override fall back to this.
+-  JS::SetTimeZoneOverride(timezoneASCII.get());
+-
+   // Self-destruct: remove this function from the window object after first use.
+   // Set to undefined first to bust IC/shape caches on ARM64 (macOS Apple Silicon),
+   // then delete. Without this, the resolve hook may not re-fire on ARM64 and the
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -2584,6 +2584,11 @@
+         break;
+ 
+       case LOCAL_GL_RENDERER: {
++        // Camoufox: report the configured GPU to match the identity.
++        if (auto value = MaskConfig::GetString("webGl:renderer")) {
++          ret = Some(value.value());
++          break;
++        }
+         bool allowRenderer = StaticPrefs::webgl_enable_renderer_query();
+         if (ShouldResistFingerprinting(RFPTarget::WebGLRenderInfo) ||
+             ShouldResistFingerprinting(RFPTarget::WebGLRendererConstant)) {
+--- a/dom/events/PointerEvent.cpp
++++ b/dom/events/PointerEvent.cpp
+@@ -5,6 +5,7 @@
+  * Portions Copyright 2013 Microsoft Open Technologies, Inc. */
+ 
+ #include "PointerEvent.h"
++#include "MaskConfig.hpp"
+ 
+ #include "jsfriendapi.h"
+ #include "mozilla/MouseEvents.h"
+@@ -277,11 +278,19 @@
+ 
+ void PointerEvent::GetPointerType(nsAString& aPointerType,
+                                   CallerType aCallerType) const {
++  uint16_t inputSource = ResistantInputSource(aCallerType);
++  // Camoufox: desktop identities report mouse pointers for real touch input.
++  if (auto points = MaskConfig::GetUint32("navigator.maxTouchPoints");
++      points && *points == 0 &&
++      inputSource == MouseEvent_Binding::MOZ_SOURCE_TOUCH) {
++    aPointerType.AssignLiteral("mouse");
++    return;
++  }
+   if (mPointerType.isSome()) {
+     aPointerType = mPointerType.value();
+     return;
+   }
+-  ConvertPointerTypeToString(ResistantInputSource(aCallerType), aPointerType);
++  ConvertPointerTypeToString(inputSource, aPointerType);
+ }
+ 
+ int32_t PointerEvent::PointerId(CallerType aCallerType) const {
+--- a/dom/events/TouchEvent.cpp
++++ b/dom/events/TouchEvent.cpp
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "mozilla/dom/TouchEvent.h"
++#include "MaskConfig.hpp"
+ 
+ #include "gfxPlatform.h"
+ #include "mozilla/BasePrincipal.h"
+@@ -211,6 +212,12 @@
+ bool TouchEvent::PrefEnabled(nsIDocShell* aDocShell) {
+   MOZ_DIAGNOSTIC_ASSERT(NS_IsMainThread());
+ 
++  // Camoufox: a desktop identity must not expose touch events or ontouch*.
++  if (auto points = MaskConfig::GetUint32("navigator.maxTouchPoints");
++      points && *points == 0) {
++    return false;
++  }
++
+   auto touchEventsOverride = mozilla::dom::TouchEventsOverride::None;
+   if (aDocShell) {
+     if (BrowsingContext* bc = aDocShell->GetBrowsingContext()) {
+--- a/dom/events/moz.build
++++ b/dom/events/moz.build
+@@ -173,6 +173,7 @@
+ 
+ FINAL_LIBRARY = "xul"
+ LOCAL_INCLUDES += [
++    "/camoucfg",
+     "/docshell/base",
+     "/dom/base",
+     "/dom/html",
+--- a/js/public/Date.h
++++ b/js/public/Date.h
+@@ -55,6 +55,10 @@
+  */
+ extern JS_PUBLIC_API void ResetTimeZone();
+ 
++// Camoufox: per-context timezone override
++extern JS_PUBLIC_API bool SetRealmTimeZoneOverride(JSContext* cx,
++                                                    const char* timezoneId);
++
+ class ClippedTime;
+ inline ClippedTime TimeClip(double time);
+ 
+--- a/js/src/vm/DateTime.cpp
++++ b/js/src/vm/DateTime.cpp
+@@ -283,12 +283,6 @@
+ #endif
+ 
+ js::DateTimeInfo::~DateTimeInfo() = default;
+-
+-js::DateTimeInfo::DateTimeInfo(const char* timezone) : DateTimeInfo() {
+-#if JS_HAS_INTL_API
+-  timeZoneOverride_ = timezone ? std::string(timezone) : std::string();
+-#endif
+-}
+ 
+ int64_t js::DateTimeInfo::toClampedSeconds(int64_t milliseconds) {
+   int64_t seconds = milliseconds / msPerSecond;
+@@ -607,7 +601,7 @@
+ }
+ 
+ JS_PUBLIC_API bool JS::SetRealmTimeZoneOverride(JSContext* cx, const char* timeZoneId) {
+-  if (!timeZoneId || !mozilla::intl::TimeZone::IsValidTimeZoneId(timeZoneId)) {
++  if (!timeZoneId) {
+     return false;
+   }
+   JS::Realm* realm = js::GetContextRealm(cx);
+--- a/js/src/vm/DateTime.h
++++ b/js/src/vm/DateTime.h
+@@ -155,7 +155,6 @@
+   explicit DateTimeInfo(RefPtr<JS::TimeZoneString> timeZone);
+ #endif
+   ~DateTimeInfo();
+-  explicit DateTimeInfo(const char* timezone);
+ 
+   // The spec implicitly assumes DST and time zone adjustment information
+   // never change in the course of a function -- sometimes even across
+--- a/layout/style/nsMediaFeatures.cpp
++++ b/layout/style/nsMediaFeatures.cpp
+@@ -5,6 +5,7 @@
+ /* the features that media queries can test */
+ 
+ #include "PreferenceSheet.h"
++#include "MaskConfig.hpp"
+ #include "mozilla/GeckoBindings.h"
+ #include "mozilla/LookAndFeel.h"
+ #include "mozilla/RelativeLuminanceUtils.h"
+@@ -413,6 +414,12 @@
+     }
+   }
+ 
++  // Camoufox: desktop identities expose a mouse pointer even on touch hardware.
++  if (auto points = MaskConfig::GetUint32("navigator.maxTouchPoints");
++      points && *points == 0) {
++    return PointerCapabilities::Fine | PointerCapabilities::Hover;
++  }
++
+   // The default value for Desktop is mouse-type pointer, and for Android
+   // a coarse pointer.
+ #ifdef ANDROID
+--- a/mobile/android/fonts/moz.build
++++ b/mobile/android/fonts/moz.build
+@@ -7,8 +7,21 @@
+ 
+ if not CONFIG["MOZ_ANDROID_EXCLUDE_FONTS"]:
+     RESOURCE_FILES.fonts += [
++        "Arimo-Bold.ttf",
++        "Arimo-BoldItalic.ttf",
++        "Arimo-Italic.ttf",
++        "Arimo-Regular.ttf",
+         "CharisSILCompact-B.ttf",
+         "CharisSILCompact-BI.ttf",
+         "CharisSILCompact-I.ttf",
+         "CharisSILCompact-R.ttf",
++        "Cousine-Bold.ttf",
++        "Cousine-BoldItalic.ttf",
++        "Cousine-Italic.ttf",
++        "Cousine-Regular.ttf",
++        "Tinos-Bold.ttf",
++        "Tinos-BoldItalic.ttf",
++        "Tinos-Italic.ttf",
++        "Tinos-Regular.ttf",
++        "TwemojiMozilla.ttf",
+     ]
+--- a/mobile/android/geckoview_example/src/main/java/org/mozilla/geckoview_example/GeckoViewActivity.java
++++ b/mobile/android/geckoview_example/src/main/java/org/mozilla/geckoview_example/GeckoViewActivity.java
+@@ -894,6 +894,22 @@
+   @Override
+   protected void onCreate(Bundle savedInstanceState) {
+     super.onCreate(savedInstanceState);
++
++    // Test hook: load a Camoufox CAMOU_CONFIG JSON document from an intent
++    // extra path before the Gecko runtime starts, so fingerprint patches apply.
++    String camouConfigPath = getIntent().getStringExtra("camou_config_path");
++    if (camouConfigPath != null) {
++      try {
++        String json = new String(java.nio.file.Files.readAllBytes(
++            java.nio.file.Paths.get(camouConfigPath)), java.nio.charset.StandardCharsets.UTF_8);
++        android.system.Os.setenv("CAMOU_CONFIG", json, true);
++        java.nio.file.Files.write(getFilesDir().toPath().resolve("camoufox.json"),
++            json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++        Log.i(LOGTAG, "CAMOU_CONFIG loaded from " + camouConfigPath);
++      } catch (Exception e) {
++        Log.e(LOGTAG, "Could not load CAMOU_CONFIG", e);
++      }
++    }
+ 
+     // We might have been started because the user clicked on a notification
+     WebNotification notification = getIntent().getParcelableExtra("onClick");
+--- a/mobile/android/moz.configure
++++ b/mobile/android/moz.configure
+@@ -5,7 +5,7 @@
+ project_flag(
+     "MOZ_ANDROID_EXCLUDE_FONTS",
+     help="Whether to exclude font files from the build",
+-    default=True,
++    default=False,
+ )
+ 
+ project_flag(
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -2169,7 +2169,7 @@
+ 
+ - name: browser.viewport.desktopWidth
+   type: RelaxedAtomicInt32
+-  value: 980
++  value: 1280
+   mirror: always
+ 
+ - name: browser.visited_color

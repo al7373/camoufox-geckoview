@@ -58,7 +58,8 @@ for patch_file in "$UPSTREAM"/*.patch; do
 done
 
 echo "Copying camoucfg headers and open fonts"
-cp -R "$ROOT/camoucfg" .
+mkdir -p camoucfg
+cp -R "$ROOT/camoucfg/." camoucfg/
 cp "$ROOT"/fonts/*.ttf mobile/android/fonts/
 
 echo "Applying Android adaptations"

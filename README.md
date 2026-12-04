@@ -22,6 +22,8 @@ patches/10-android-adaptations.patch
                                 our changes on top of the upstream set
 patches/11-worker-languages.patch
                                 keep worker navigator.language(s) coherent
+patches/12-font-profiles.patch
+                                font aliases, hidden source fonts and generic maps
 camoucfg/                       MaskConfig/json/MouseTrajectories headers
 fonts/                          open fonts bundled for the Linux identity
 webgl/                          fpgen WebGL profiles (Windows, macOS, Linux)
@@ -106,10 +108,13 @@ obj-aarch64-unknown-linux-android/gradle/maven/org/mozilla/geckoview/geckoview-d
 
 ## Fonts
 
-Only open fonts are bundled: Arimo, Cousine, Tinos (Apache-2.0), Twemoji
-Mozilla (CC BY 4.0). The Linux identity also whitelists Android's Noto
-families. Windows and macOS system fonts are proprietary and are not bundled.
-See [fonts/NOTICE.md](fonts/NOTICE.md).
+Only open fonts are bundled: Arimo, Cousine, Tinos (Apache-2.0), Selawik,
+Carlito, Caladea, Gelasio and Inter (OFL-1.1), DejaVu Sans/Mono (Bitstream
+Vera / DejaVu) and Twemoji Mozilla (CC BY 4.0). The Linux identity exposes these
+open families directly. The Windows and macOS identities expose OS font names
+backed by these open families through engine-level aliases. Windows and macOS
+system fonts remain proprietary and are not bundled. See
+[fonts/NOTICE.md](fonts/NOTICE.md).
 
 ## WebGL profiles
 

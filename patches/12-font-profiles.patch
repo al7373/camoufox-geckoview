@@ -1,0 +1,395 @@
+--- a/camoucfg/MaskConfig.hpp
++++ b/camoucfg/MaskConfig.hpp
+@@ -151,6 +151,57 @@
+   return result;
+ }
+ 
++inline std::string ToLower(std::string value) {
++  std::transform(value.begin(), value.end(), value.begin(),
++                 [](unsigned char c) { return std::tolower(c); });
++  return value;
++}
++
++// Font profiles are encoded as three list keys:
++//   "fonts": source families the engine may resolve
++//   "fonts:aliases": "exposed=source" entries, e.g. "Arial=Arimo"
++//   "fonts:hidden": source families hidden from direct CSS lookups
++inline std::vector<std::pair<std::string, std::string>> GetFontAliases() {
++  std::vector<std::pair<std::string, std::string>> result;
++  for (const auto& entry : GetStringList("fonts:aliases")) {
++    const auto separator = entry.find('=');
++    if (separator == std::string::npos) continue;
++    result.emplace_back(ToLower(entry.substr(0, separator)),
++                        ToLower(entry.substr(separator + 1)));
++  }
++  return result;
++}
++
++inline std::optional<std::string> ResolveFontAlias(
++    const std::string& fontFamily) {
++  const std::string requested = ToLower(fontFamily);
++  for (const auto& alias : GetFontAliases()) {
++    if (alias.first == requested) return alias.second;
++  }
++  return std::nullopt;
++}
++
++inline bool IsFontHidden(const std::string& fontFamily) {
++  const std::string requested = ToLower(fontFamily);
++  const auto hidden = GetStringListLower("fonts:hidden");
++  return std::find(hidden.begin(), hidden.end(), requested) != hidden.end();
++}
++
++inline bool IsFontAllowed(const std::string& fontFamily) {
++  const auto allowed = GetStringListLower("fonts");
++  if (allowed.empty()) return true;
++
++  const std::string requested = ToLower(fontFamily);
++  if (IsFontHidden(requested)) return false;
++  if (std::find(allowed.begin(), allowed.end(), requested) != allowed.end()) {
++    return true;
++  }
++  if (const auto source = ResolveFontAlias(requested)) {
++    return std::find(allowed.begin(), allowed.end(), *source) != allowed.end();
++  }
++  return false;
++}
++
+ template <typename T>
+ inline std::optional<T> GetUintImpl(const std::string& key) {
+   const auto& data = GetJson();
+--- a/gfx/thebes/gfxPlatformFontList.cpp
++++ b/gfx/thebes/gfxPlatformFontList.cpp
+@@ -72,6 +72,25 @@
+ #define LOG_FONTINIT_ENABLED() \
+   MOZ_LOG_TEST(gfxPlatform::GetLog(eGfxLog_fontinit), LogLevel::Debug)
+ 
++namespace {
++
++std::string ToMaskFontString(const nsACString& aFamily) {
++  return std::string(aFamily.BeginReading(), aFamily.EndReading());
++}
++
++bool IsMaskFontHidden(const nsACString& aFamily) {
++  return MaskConfig::IsFontHidden(ToMaskFontString(aFamily));
++}
++
++void ResolveMaskFontAlias(nsACString& aFamily) {
++  const std::string requested = ToMaskFontString(aFamily);
++  if (const auto source = MaskConfig::ResolveFontAlias(requested)) {
++    aFamily.Assign(source->c_str());
++  }
++}
++
++}  // namespace
++
+ gfxPlatformFontList* gfxPlatformFontList::sPlatformFontList = nullptr;
+ 
+ // Character ranges that require complex-script shaping support in the font,
+@@ -325,6 +344,10 @@
+                           return acc.empty() ? s : acc + "," + s;
+                         });
+     Preferences::SetCString(kFontSystemWhitelistPref, fontValuesJoined.data());
++  } else {
++    // An identity without a font profile must not inherit the whitelist of the
++    // previous identity when the runtime is restarted in the same profile.
++    Preferences::SetCString(kFontSystemWhitelistPref, "");
+   }
+   gfxFontUtils::GetPrefsFontList(kFontSystemWhitelistPref, mEnabledFontsList);
+   mFontFamilyWhitelistActive = !mEnabledFontsList.IsEmpty();
+@@ -1762,6 +1785,14 @@
+     gfxFontStyle* aStyle, nsAtom* aLanguage, gfxFloat aDevToCssSize) {
+   nsAutoCString key;
+   GenerateFontListKey(aFamily, key);
++
++  // Font profiles may expose an OS name (for example Arial) backed by an open
++  // source family (for example Arimo). Source families are hidden from direct
++  // CSS lookups so the open-font implementation does not leak.
++  if (IsMaskFontHidden(key)) {
++    return false;
++  }
++  ResolveMaskFontAlias(key);
+ 
+   // Per-context font list filtering
+   {
+@@ -2066,6 +2097,14 @@
+   nsAutoCString key;
+   GenerateFontListKey(aFamily, key);
+ 
++  // Font profiles may expose an OS name (for example Arial) backed by an open
++  // source family (for example Arimo). Source families are hidden from direct
++  // lookups so the open-font implementation does not leak.
++  if (IsMaskFontHidden(key)) {
++    return nullptr;
++  }
++  ResolveMaskFontAlias(key);
++
+   FontFamily family = FindFamily(aFontVisibilityProvider, key);
+   if (family.IsNull()) {
+     return nullptr;
+@@ -2330,12 +2369,25 @@
+   // load fonts for "font.name-list.generic.lang"
+   if (mFontPrefs->LookupNameList(prefName, value)) {
+     gfxFontUtils::ParseFontList(value, genericFamilies);
++  }
++
++  // Font profiles own the generic families. This is what keeps `system-ui`,
++  // `sans-serif`, `serif` and `monospace` from falling back to an Android
++  // system font under a desktop identity.
++  const std::string genericKey = std::string("fonts:generic.") + generic;
++  if (const auto configured = MaskConfig::GetStringList(genericKey);
++      !configured.empty()) {
++    genericFamilies.Clear();
++    for (const auto& family : configured) {
++      genericFamilies.AppendElement(family.c_str());
++    }
+   }
+ 
+   nsAtom* langGroup = GetLangGroupForPrefLang(aPrefLang);
+   MOZ_ASSERT(langGroup, "null lang group for pref lang");
+ 
+-  if (aGenericType == StyleGenericFontFamily::SystemUi) {
++  if (aGenericType == StyleGenericFontFamily::SystemUi &&
++      genericFamilies.IsEmpty()) {
+     GetSystemUIFontFamilies(aFontVisibilityProvider, langGroup,
+                             genericFamilies);
+   }
+--- a/gfx/thebes/gfxFT2FontList.cpp
++++ b/gfx/thebes/gfxFT2FontList.cpp
+@@ -27,6 +27,7 @@
+ #include "gfxFT2FontList.h"
+ #include "gfxFT2Fonts.h"
+ #include "gfxFT2Utils.h"
++#include "MaskConfig.hpp"
+ #include "gfxUserFontSet.h"
+ #include "gfxFontUtils.h"
+ #include "SharedFontList-impl.h"
+@@ -1850,9 +1851,20 @@
+     const nsACString& aFontName, WeightRange aWeightForEntry,
+     StretchRange aStretchForEntry, SlantStyleRange aStyleForEntry) {
+   AutoLock lock(mLock);
++
++  const std::string requestedFontName(aFontName.BeginReading(),
++                                      aFontName.EndReading());
++  if (MaskConfig::IsFontHidden(requestedFontName)) {
++    return nullptr;
++  }
++
++  nsAutoCString fontName(aFontName);
++  if (const auto source = MaskConfig::ResolveFontAlias(requestedFontName)) {
++    fontName.Assign(source->c_str());
++  }
+ 
+   if (SharedFontList()) {
+-    return LookupInSharedFaceNameList(aFontVisibilityProvider, aFontName,
++    return LookupInSharedFaceNameList(aFontVisibilityProvider, fontName,
+                                       aWeightForEntry, aStretchForEntry,
+                                       aStyleForEntry);
+   }
+@@ -1875,12 +1887,12 @@
+     const nsCString& family = fontFamily->Name();
+ 
+     const nsAutoCString fullNameFamily(
+-        Substring(aFontName, 0, family.Length()));
++        Substring(fontName, 0, family.Length()));
+ 
+     // if so, iterate over faces in this family to see if there is a match
+     if (family.Equals(fullNameFamily, nsCaseInsensitiveCStringComparator)) {
+       gfxFontEntry* fe =
+-          fontFamily->FindFont(aFontName, nsCaseInsensitiveCStringComparator);
++          fontFamily->FindFont(fontName, nsCaseInsensitiveCStringComparator);
+       if (fe) {
+         fontEntry = static_cast<FT2FontEntry*>(fe);
+         goto searchDone;
+--- a/layout/style/FontFace.cpp
++++ b/layout/style/FontFace.cpp
+@@ -240,14 +240,12 @@
+ }
+ 
+ FontFaceLoadStatus FontFace::Status() {
+-  nsAutoCString fontFamily;
+-  GetFamily(fontFamily);
++  if (mImpl->HasNonLocalFontSource()) {
++    return mImpl->Status();
++  }
+ 
+-  if (mozilla::dom::IsFontAllowed(fontFamily)) {
+-    return FontFaceLoadStatus::Loaded;
+-  } else {
+-    return FontFaceLoadStatus::Error;
+-  }
++  return mImpl->IsLocalFontAllowed() ? FontFaceLoadStatus::Loaded
++                                     : FontFaceLoadStatus::Error;
+ }
+ 
+ Promise* FontFace::Load(ErrorResult& aRv) {
+@@ -258,14 +256,15 @@
+     return nullptr;
+   }
+ 
+-  nsAutoCString fontFamily;
+-  GetFamily(fontFamily);
++  if (mImpl->HasNonLocalFontSource()) {
++    mImpl->Load(aRv);
++    mImpl->UpdateOwnerKeepAlive();
++    return mLoaded;
++  }
+ 
+-  if (mozilla::dom::IsFontAllowed(fontFamily)) {
+-    // For allowed fonts, always resolve the promise
++  if (mImpl->IsLocalFontAllowed()) {
+     mLoaded->MaybeResolve(this);
+   } else {
+-    // For non-allowed fonts, always reject the promise
+     mLoaded->MaybeReject(NS_ERROR_FAILURE);
+   }
+ 
+--- a/layout/style/FontFaceImpl.cpp
++++ b/layout/style/FontFaceImpl.cpp
+@@ -358,13 +358,24 @@
+ void FontFaceImpl::SetStatus(FontFaceLoadStatus aStatus) {
+   gfxFontUtils::AssertSafeThreadOrServoFontMetricsLocked();
+ 
+-  nsAutoCString fontFamily;
+-  GetFamily(fontFamily);
++  if (HasNonLocalFontSource()) {
++    if (mStatus == aStatus) {
++      return;
++    }
+ 
+-  if (IsFontAllowed(fontFamily)) {
+-    mStatus = FontFaceLoadStatus::Loaded;
++    if (aStatus < mStatus) {
++      // We're being asked to go backwards in status!  Normally, this shouldn't
++      // happen.  But it can if the FontFace had a user font entry that had
++      // loaded, but then was given a new one by FontFaceSet::InsertRuleFontFace
++      // if we used a local() rule.  For now, just ignore the request to
++      // go backwards in status.
++      return;
++    }
++
++    mStatus = aStatus;
+   } else {
+-    mStatus = FontFaceLoadStatus::Error;
++    mStatus = IsLocalFontAllowed() ? FontFaceLoadStatus::Loaded
++                                   : FontFaceLoadStatus::Error;
+   }
+ 
+   if (mInFontFaceSet) {
+@@ -605,6 +616,43 @@
+   }
+   return GetAttributesFromRule(data, aAttr,
+                                Some(GetUnicodeRangeAsCharacterMap()));
++}
++
++bool FontFaceImpl::HasNonLocalFontSource() {
++  if (mSourceType == eSourceType_Buffer) {
++    return true;
++  }
++
++  gfxUserFontAttributes attributes;
++  if (!GetAttributes(attributes)) {
++    return false;
++  }
++  for (const auto& source : attributes.mSources) {
++    if (source.tag != StyleFontFaceSourceListComponent::Tag::Local) {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool FontFaceImpl::IsLocalFontAllowed() {
++  gfxUserFontAttributes attributes;
++  if (!GetAttributes(attributes)) {
++    return false;
++  }
++
++  for (const auto& source : attributes.mSources) {
++    if (source.tag != StyleFontFaceSourceListComponent::Tag::Local) {
++      continue;
++    }
++    nsAtom* atom = source.AsLocal();
++    nsAutoCString localName{nsAtomCString(atom)};
++    std::string localNameStd(localName.BeginReading(), localName.EndReading());
++    if (MaskConfig::IsFontAllowed(localNameStd)) {
++      return true;
++    }
++  }
++  return false;
+ }
+ 
+ static already_AddRefed<gfxCharacterMap> ComputeCharacterMap(
+--- a/layout/style/FontFaceImpl.h
++++ b/layout/style/FontFaceImpl.h
+@@ -27,20 +27,6 @@
+ }  // namespace mozilla
+ 
+ namespace mozilla::dom {
+-
+-// Helper function to check if a font is in the allowed list
+-inline bool IsFontAllowed(const nsACString& aFontName) {
+-  if (std::vector<std::string> maskValues =
+-          MaskConfig::GetStringListLower("fonts");
+-      !maskValues.empty()) {
+-    std::string fontName(aFontName.BeginReading(), aFontName.EndReading());
+-    std::transform(fontName.begin(), fontName.end(), fontName.begin(),
+-                   ::tolower);
+-    return std::find(maskValues.begin(), maskValues.end(), fontName) !=
+-           maskValues.end();
+-  }
+-  return true;
+-}
+ 
+ class FontFaceImpl final {
+   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(FontFaceImpl)
+@@ -112,6 +98,8 @@
+       StyleLockedFontFaceRule*, gfxUserFontAttributes& aAttr,
+       const Maybe<gfxCharacterMap*>& aKnownCharMap = Nothing());
+   bool GetAttributes(gfxUserFontAttributes& aAttr);
++  bool HasNonLocalFontSource();
++  bool IsLocalFontAllowed();
+   gfxUserFontEntry* CreateUserFontEntry();
+   gfxUserFontEntry* GetUserFontEntry() const { return mUserFontEntry; }
+   void SetUserFontEntry(gfxUserFontEntry* aEntry);
+--- a/mobile/android/fonts/moz.build
++++ b/mobile/android/fonts/moz.build
+@@ -11,6 +11,14 @@
+         "Arimo-BoldItalic.ttf",
+         "Arimo-Italic.ttf",
+         "Arimo-Regular.ttf",
++        "Caladea-Bold.ttf",
++        "Caladea-BoldItalic.ttf",
++        "Caladea-Italic.ttf",
++        "Caladea-Regular.ttf",
++        "Carlito-Bold.ttf",
++        "Carlito-BoldItalic.ttf",
++        "Carlito-Italic.ttf",
++        "Carlito-Regular.ttf",
+         "CharisSILCompact-B.ttf",
+         "CharisSILCompact-BI.ttf",
+         "CharisSILCompact-I.ttf",
+@@ -19,6 +27,23 @@
+         "Cousine-BoldItalic.ttf",
+         "Cousine-Italic.ttf",
+         "Cousine-Regular.ttf",
++        "DejaVuSans-Bold.ttf",
++        "DejaVuSans-BoldOblique.ttf",
++        "DejaVuSans-Oblique.ttf",
++        "DejaVuSans.ttf",
++        "DejaVuSansMono-Bold.ttf",
++        "DejaVuSansMono-BoldOblique.ttf",
++        "DejaVuSansMono-Oblique.ttf",
++        "DejaVuSansMono.ttf",
++        "Gelasio-Italic[wght].ttf",
++        "Gelasio[wght].ttf",
++        "Inter-Italic[opsz,wght].ttf",
++        "Inter[opsz,wght].ttf",
++        "selawk.ttf",
++        "selawkb.ttf",
++        "selawkl.ttf",
++        "selawksb.ttf",
++        "selawksl.ttf",
+         "Tinos-Bold.ttf",
+         "Tinos-BoldItalic.ttf",
+         "Tinos-Italic.ttf",

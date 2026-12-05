@@ -24,6 +24,8 @@ patches/11-worker-languages.patch
                                 keep worker navigator.language(s) coherent
 patches/12-font-profiles.patch
                                 font aliases, hidden source fonts and generic maps
+patches/13-desktop-api-stubs.patch
+                                expose the ServiceWorker/Push constructor set
 camoucfg/                       MaskConfig/json/MouseTrajectories headers
 fonts/                          open fonts bundled for the Linux identity
 webgl/                          fpgen WebGL profiles (Windows, macOS, Linux)

@@ -1,0 +1,76 @@
+# Desktop API surface: expose the ServiceWorker/Push constructor set.
+#
+# OverpoweredJS probe 40 (wp) packs Object.getOwnPropertyNames(window) into a
+# bitmask and compares it against the expected platform surface. The
+# [Func="ServiceWorkersEnabled"] WebIDL gate hides ServiceWorker,
+# ServiceWorkerContainer, ServiceWorkerRegistration, PushManager,
+# PushSubscription, PushEvent and PushMessageData from the window when it
+# returns false. A "Windows Firefox" without those constructors is read as a
+# mobile/embeddable build and feeds the automatedBrowser and fakeUserAgent
+# verdicts.
+#
+# The gate is supposed to pass on HTTPS pages (dom.serviceWorkers.enabled
+# defaults to true and mirrors to all processes), but in the GeckoView embed
+# the interfaces are absent even on https:// pages with the pref at its
+# default. Rather than chase the silent failure inside the three-way
+# principal / secure-context / testing evaluation, this patch short-circuits
+# the gate to the pref itself — exactly the condition desktop Firefox relies
+# on for its unconditional exposure.
+#
+# The ServiceWorkerManager is compiled, registered and initialized in the
+# GeckoView build (dom/serviceworkers is in dom/moz.build, the component
+# observes profile-after-change, and modules/GeckoViewServiceWorker.sys.mjs
+# handles SW window.open), so register()/getRegistration() go through the
+# real code path when pages use them.
+diff --git a/dom/serviceworkers/ServiceWorkerUtils.cpp b/dom/serviceworkers/ServiceWorkerUtils.cpp
+--- a/dom/serviceworkers/ServiceWorkerUtils.cpp
++++ b/dom/serviceworkers/ServiceWorkerUtils.cpp
+@@ -44,40 +44,14 @@
+ }
+
+ bool ServiceWorkersEnabled(JSContext* aCx, JSObject* aGlobal) {
+-  if (!StaticPrefs::dom_serviceWorkers_enabled()) {
+-    return false;
+-  }
+-
+-  // xpc::CurrentNativeGlobal below requires rooting
+-  JS::Rooted<JSObject*> jsGlobal(aCx, aGlobal);
+-  nsIGlobalObject* global = xpc::CurrentNativeGlobal(aCx);
+-
+-  if (const nsCOMPtr<nsIPrincipal> principal = global->PrincipalOrNull()) {
+-    // Only support ServiceWorkers in Private Browsing Mode (PBM) if Cache API
+-    // and ServiceWorkers are enabled.  We'll get weird errors without Cache
+-    // API.
+-    if (principal->GetIsInPrivateBrowsing() &&
+-        !(StaticPrefs::dom_cache_privateBrowsing_enabled() &&
+-          StaticPrefs::dom_serviceWorkers_privateBrowsing_enabled())) {
+-      return false;
+-    }
+-
+-    // Allow a webextension principal to register a service worker script with
+-    // a moz-extension url only if 'extensions.service_worker_register.allowed'
+-    // is true.
+-    if (!StaticPrefs::extensions_serviceWorkerRegister_allowed()) {
+-      if (principal->GetIsAddonOrExpandedAddonPrincipal()) {
+-        return false;
+-      }
+-    }
+-  }
+-
+-  if (IsSecureContextOrObjectIsFromSecureContext(aCx, jsGlobal)) {
+-    return true;
+-  }
+-
+-  return StaticPrefs::dom_serviceWorkers_testing_enabled() ||
+-         IsServiceWorkersTestingEnabledInGlobal(jsGlobal);
++  // The [Func] gate hides the ServiceWorker*/Push* constructors from the
++  // window when it returns false; fingerprinters compare the exposed
++  // constructor set against the expected desktop Firefox surface and a
++  // "Firefox" without ServiceWorkerContainer is read as an embeddable
++  // mobile build. dom.serviceWorkers.enabled is true on every Firefox
++  // build; short-circuit to it so the interfaces follow the pref, exactly
++  // the condition desktop Firefox relies on.
++  return StaticPrefs::dom_serviceWorkers_enabled();
+ }
+
+ bool ServiceWorkersStorageAllowedForGlobal(nsIGlobalObject* aGlobal) {

@@ -26,6 +26,10 @@ patches/12-font-profiles.patch
                                 font aliases, hidden source fonts and generic maps
 patches/13-desktop-api-stubs.patch
                                 expose the ServiceWorker/Push constructor set
+patches/14-system-colors.patch
+                                identity-driven ui.* system colors
+patches/15-printable-keydown.patch
+                                native printable keydown with scan codes
 camoucfg/                       MaskConfig/json/MouseTrajectories headers
 fonts/                          open fonts bundled for the Linux identity
 webgl/                          fpgen WebGL profiles (Windows, macOS, Linux)

@@ -19,6 +19,7 @@ WORKER_LANGUAGES="$ROOT/patches/11-worker-languages.patch"
 FONT_PROFILES="$ROOT/patches/12-font-profiles.patch"
 DESKTOP_API_STUBS="$ROOT/patches/13-desktop-api-stubs.patch"
 SYSTEM_COLORS="$ROOT/patches/14-system-colors.patch"
+PRINTABLE_KEYDOWN="$ROOT/patches/15-printable-keydown.patch"
 FIREFOX_REPO="https://hg.mozilla.org/releases/mozilla-release"
 
 if [[ "${1:-}" == "--fresh" ]]; then
@@ -80,6 +81,9 @@ patch -p1 -i "$DESKTOP_API_STUBS"
 
 echo "Applying system color overrides"
 patch -p1 -i "$SYSTEM_COLORS"
+
+echo "Applying printable native keydown support"
+patch -p1 -i "$PRINTABLE_KEYDOWN"
 
 echo "Installing mozconfig"
 cp "$ROOT/mozconfig" mozconfig

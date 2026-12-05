@@ -352,6 +352,45 @@
    gfxUserFontEntry* CreateUserFontEntry();
    gfxUserFontEntry* GetUserFontEntry() const { return mUserFontEntry; }
    void SetUserFontEntry(gfxUserFontEntry* aEntry);
+--- a/layout/base/nsLayoutUtils.cpp
++++ b/layout/base/nsLayoutUtils.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "nsLayoutUtils.h"
+ 
++#include "MaskConfig.hpp"
++
+ #include <algorithm>
+ #include <limits>
+ 
+@@ -9760,7 +9762,17 @@
+     GetSpoofedSystemFontForRFP(aFontID, fontStyle, systemFontName);
+   } else if (!LookAndFeel::GetFont(aFontID, systemFontName, fontStyle)) {
+     return;
++  }
++
++  // Camoufox: CSS system fonts (`caption`, `icon`, `menu`, `message-box`,
++  // `small-caption`, `status-bar`) must follow the configured identity instead
++  // of leaking the Android default font.
++  if (const auto systemUiFamilies =
++          MaskConfig::GetStringList("fonts:generic.system-ui");
++      !systemUiFamilies.empty()) {
++    systemFontName = NS_ConvertUTF8toUTF16(systemUiFamilies.front());
+   }
++
+   systemFontName.Trim("\"'");
+   NS_ConvertUTF16toUTF8 nameu8(systemFontName);
+   Servo_FontFamily_ForSystemFont(&nameu8, &aSystemFont->family);
+--- a/layout/base/moz.build
++++ b/layout/base/moz.build
+@@ -146,6 +146,7 @@
+     "../tables",
+     "../xul",
+     "../xul/tree/",
++    "/camoucfg",
+     "/docshell/base",
+     "/dom/base",
+     "/dom/html",
 --- a/mobile/android/fonts/moz.build
 +++ b/mobile/android/fonts/moz.build
 @@ -11,6 +11,14 @@

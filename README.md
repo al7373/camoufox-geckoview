@@ -95,6 +95,9 @@ obj-aarch64-unknown-linux-android/gradle/maven/org/mozilla/geckoview/geckoview-d
   hide touch events and report `pointerType = "mouse"`.
 - `layout/style/nsMediaFeatures.cpp`: desktop identities report
   `pointer: fine` and `hover: hover`.
+- `layout/base/nsLayoutUtils.cpp`: CSS system fonts (`caption`, `icon`, `menu`,
+  `message-box`, `small-caption`, `status-bar`) follow the configured identity
+  instead of the Android default font.
 - `dom/events/moz.build`: add the `/camoucfg` include directory.
 - `modules/libpref/init/StaticPrefList.yaml`: `browser.viewport.desktopWidth`
   is 1280.

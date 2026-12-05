@@ -1,0 +1,113 @@
+# CSS system colors: identity-driven override in the shared LookAndFeel.
+#
+# OverpoweredJS probe 18 (sc) resolves the 15 CSS system color keywords
+# (ActiveText, ButtonFace, ..., SelectedItem) through a canvas fillStyle
+# round-trip and compares them against the platform baseline. In web content
+# Gecko_ComputeSystemColor short-circuits LinkText, ActiveText, VisitedText,
+# Canvas and CanvasText to the PreferenceSheet stand-ins, which are identical
+# on every desktop Firefox, and the non-native theme resolves ButtonFace and
+# friends through the shared stand-in table the same way. The colors that do
+# reach the native widget path are the leak: on Android they answer with
+# values no desktop Firefox produces:
+#   - Highlight is the theme accent at 30.6% opacity (rgba(0, 0, 0, 0.306)
+#     observed; Windows reports opaque COLOR_HIGHLIGHT #0078d7),
+#   - SelectedItem leaks the embedding app's theme accent (#005eb1 observed),
+#   - HighlightText resolves to same-as-foreground (#000000; Windows reports
+#     COLOR_HIGHLIGHTTEXT #ffffff).
+# With a Windows user agent that combination is the exact trigger of the
+# fakeUserAgent verdict at 0.8: substituting Windows values for the sc field
+# alone drops the verdict to 0.1 with no anomalies, canvas and audio left
+# untouched (verified in-flight before writing this patch).
+#
+# The override reads the same ui.* names as the profile pref path in
+# nsXPLookAndFeel::GetUncachedColor and sits at the same place in the
+# resolution chain: after the stand-in table, so web content keeps the
+# cross-platform non-native theme values exactly like desktop Firefox, and
+# before the native widget colors. A ".dark" key variant takes precedence for
+# dark color schemes, mirroring GetColorFromPref, so identities can preserve
+# the shared generic dark palette for dark pages.
+#
+# Colors are computed in the parent process by nsXPLookAndFeel::FillStores
+# and shared with content through sColorStores, so one override point covers
+# every process. The parent reads CAMOU_CONFIG from the environment set by
+# CamoufoxIdentity.install().
+diff --git a/widget/moz.build b/widget/moz.build
+--- a/widget/moz.build
++++ b/widget/moz.build
+@@ -412,6 +412,7 @@
+ ]
+ 
+ LOCAL_INCLUDES += [
++    "/camoucfg",
+     "/widget/%s" % toolkit,
+ ]
+ 
+diff --git a/widget/nsXPLookAndFeel.cpp b/widget/nsXPLookAndFeel.cpp
+--- a/widget/nsXPLookAndFeel.cpp
++++ b/widget/nsXPLookAndFeel.cpp
+@@ -10,6 +10,7 @@
+ #include "nsLookAndFeel.h"
+ #include "HeadlessLookAndFeel.h"
+ #include "RemoteLookAndFeel.h"
++#include "MaskConfig.hpp"
+ #include "nsContentUtils.h"
+ #include "nsCRT.h"
+ #include "nsFont.h"
+@@ -985,6 +986,47 @@
+   return GetPrefColor(prefName, aResult);
+ }
+ 
++// Camoufox: identity-driven CSS system color override.
++//
++// The CAMOU_CONFIG identity (camoufox.json) may pin the ui.* system colors so
++// an Android engine can answer with a coherent desktop palette. Android
++// reports a semi-transparent selection highlight and the embedding app's
++// theme accent, which no desktop Firefox produces, and bot-detection models
++// read exactly that mismatch when the claimed platform says Windows.
++//
++// Keys mirror the pref names of GetColorFromPref ("ui.highlight", with a
++// ".dark" variant taking precedence for dark schemes) and the override sits
++// at the same place in the resolution chain: after the stand-in colors, so
++// web content keeps the cross-platform non-native theme values for
++// ButtonFace and friends exactly like every desktop Firefox, and before the
++// native widget colors.
++static Maybe<nscolor> GetColorFromMaskConfig(LookAndFeel::ColorID aID,
++                                             ColorScheme aScheme) {
++  const char* prefName = sColorPrefs[size_t(aID)];
++  auto parse = [](const std::string& aValue) -> Maybe<nscolor> {
++    nscolor color;
++    if (ServoCSSParser::ComputeColor(nullptr, NS_RGB(0, 0, 0),
++                                     nsDependentCString(aValue.c_str()),
++                                     &color)) {
++      return Some(color);
++    }
++    return Nothing();
++  };
++  if (aScheme == ColorScheme::Dark) {
++    std::string darkKey(prefName);
++    darkKey += ".dark";
++    if (auto value = MaskConfig::GetString(darkKey)) {
++      if (auto color = parse(*value)) {
++        return color;
++      }
++    }
++  }
++  if (auto value = MaskConfig::GetString(prefName)) {
++    return parse(*value);
++  }
++  return Nothing();
++}
++
+ // All these routines will return NS_OK if they have a value,
+ // in which case the nsLookAndFeel should use that value;
+ // otherwise we'll return NS_ERROR_NOT_AVAILABLE, in which case, the
+@@ -1012,6 +1054,9 @@
+   if (aUseStandins == UseStandins::Yes) {
+     return Some(GetStandinForNativeColor(aID, aScheme));
+   }
++  if (auto color = GetColorFromMaskConfig(aID, aScheme)) {
++    return Some(*color);
++  }
+   nscolor r;
+   if (NS_SUCCEEDED(GetColorFromPref(aID, aScheme, r))) {
+     return Some(r);

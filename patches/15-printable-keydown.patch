@@ -1,0 +1,33 @@
+diff -r f886be72b68e mobile/android/geckoview/build.gradle
+--- a/mobile/android/geckoview/build.gradle	Wed May 06 14:02:17 2026 +0000
++++ b/mobile/android/geckoview/build.gradle	Sat Dec 05 19:05:48 2026 +0300
+@@ -300,7 +300,9 @@
+ 
+         options.memberLevel = JavadocMemberLevel.PROTECTED
+         options.source = 11
+-        options.links("https://developer.android.com/reference")
++        // Do not fetch external Javadoc links: the GeckoView release build must work offline,
++        // and developer.android.com already broke the build with an SSL handshake failure.
++        // options.links("https://developer.android.com/reference")
+ 
+         options.docTitle = "GeckoView ${mozconfig.substs.MOZ_APP_VERSION} API"
+         options.header = "GeckoView ${mozconfig.substs.MOZ_APP_VERSION} API"
+diff -r f886be72b68e mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoEditable.java
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoEditable.java	Wed May 06 14:02:17 2026 +0000
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoEditable.java	Sat Dec 05 19:05:48 2026 +0300
+@@ -1149,6 +1149,15 @@
+     final Editable editable = mProxy;
+     final KeyListener keyListener = TextKeyListener.getInstance();
+     final KeyEvent translatedEvent = translateKey(event.getKeyCode(), event);
++    final int metaState = TextKeyListener.getMetaState(editable);
++    if (translatedEvent.getUnicodeChar(metaState) >= ' ') {
++      // Send printable keys to Gecko as native key events. TextKeyListener used to consume
++      // them, leaving the page with only a synthetic keydown whose KeyboardEvent.code is empty.
++      // Gecko now performs the text insertion from the same native keydown, and the scan code
++      // reaches the DOM on both keydown and keyup.
++      sendKeyEvent(translatedEvent, action, metaState);
++      return;
++    }
+ 
+     // We only let TextKeyListener do UI things on the UI thread.
+     final View v = ThreadUtils.isOnUiThread() ? view : null;

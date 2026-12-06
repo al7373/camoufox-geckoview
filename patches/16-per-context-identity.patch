@@ -1,0 +1,306 @@
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSessionSettings.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSessionSettings.java
+@@ -99,6 +99,19 @@
+     }
+ 
+     /**
++     * Set the browsing-space container this session browses in. On Camoufox builds the container
++     * carries the session's per-container fingerprint values (user agent, platform, screen,
++     * timezone). The default is 0, which means no container.
++     *
++     * @param value The container id.
++     * @return This Builder instance.
++     */
++    public @NonNull Builder userContextId(final int value) {
++      mSettings.setUserContextId(value);
++      return this;
++    }
++
++    /**
+      * Set whether tracking protection should be enabled.
+      *
+      * @param flag A flag determining whether tracking protection should be enabled. Default is
+@@ -354,6 +367,10 @@
+   private static final Key<String> UNSAFE_CONTEXT_ID =
+       new Key<String>("unsafeSessionContextId", /* initOnly */ true, /* values */ null);
+ 
++  /** Gecko key for the browsing-space container. Zero means no container. */
++  private static final Key<Integer> USER_CONTEXT_ID =
++      new Key<Integer>("userContextId", /* initOnly */ true, /* values */ null);
++
+   private final GeckoSession mSession;
+   private final GeckoBundle mBundle;
+ 
+@@ -395,6 +412,7 @@
+     mBundle.putInt(DISPLAY_MODE.name, DISPLAY_MODE_BROWSER);
+     mBundle.putString(CONTEXT_ID.name, null);
+     mBundle.putString(UNSAFE_CONTEXT_ID.name, null);
++    mBundle.putInt(USER_CONTEXT_ID.name, 0);
+   }
+ 
+   /**
+@@ -485,6 +503,15 @@
+   }
+ 
+   /**
++   * The browsing-space container for this session.
++   *
++   * @return The container id, zero when the session has no container.
++   */
++  public int getUserContextId() {
++    return getInt(USER_CONTEXT_ID);
++  }
++
++  /**
+    * Whether media will be suspended when the session is inactice.
+    *
+    * @return true if media will be suspended, false if not.
+@@ -639,6 +666,10 @@
+     setString(CONTEXT_ID, StorageController.createSafeSessionContextId(value));
+   }
+ 
++  private void setUserContextId(final int value) {
++    setInt(USER_CONTEXT_ID, value);
++  }
++
+   private void setString(final Key<String> key, final String value) {
+     synchronized (mBundle) {
+       if (valueChangedLocked(key, value)) {
+--- a/mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs
++++ b/mobile/shared/modules/geckoview/GeckoViewNavigation.sys.mjs
+@@ -104,6 +104,13 @@
+       );
+     }
+ 
++    if (this.settings.userContextId > 0) {
++      // The browsing-space container: per-container identity values on Camoufox
++      // builds. nsFrameLoader turns the usercontextid attribute into
++      // OriginAttributes.mUserContextId, which keys the per-container storage.
++      this.browser.setAttribute("usercontextid", this.settings.userContextId);
++    }
++
+     // There may be a GeckoViewNavigation module in another window waiting for
+     // us to create a browser so it can set openWindowInfo, so allow them to do
+     // that now.
+--- a/dom/base/ScreenDimensionManager.h
++++ b/dom/base/ScreenDimensionManager.h
+@@ -31,6 +31,16 @@
+   static void SetColorDepth(uint32_t aUserContextId, int32_t aColorDepth);
+   static int32_t GetColorDepth(uint32_t aUserContextId);
+ 
++  // Set/get the device pixel ratio for a user context
++  static void SetDevicePixelRatio(uint32_t aUserContextId, double aValue);
++  static bool GetDevicePixelRatio(uint32_t aUserContextId, double& aOut);
++
++  // Set/get the available screen rectangle (CSS px) for a user context
++  static void SetAvailRect(uint32_t aUserContextId, int32_t aLeft, int32_t aTop,
++                           int32_t aWidth, int32_t aHeight);
++  static bool GetAvailRect(uint32_t aUserContextId, int32_t* aLeft, int32_t* aTop,
++                           int32_t* aWidth, int32_t* aHeight);
++
+   // Self-destruct support
+   static void DisableFunction(uint32_t userContextId);
+ 
+--- a/dom/base/ScreenDimensionManager.cpp
++++ b/dom/base/ScreenDimensionManager.cpp
+@@ -70,6 +70,68 @@
+   return static_cast<int32_t>(depth);
+ }
+ 
++/* static */ void
++ScreenDimensionManager::SetDevicePixelRatio(uint32_t aUserContextId, double aValue) {
++  nsString key;
++  key.AppendPrintf("screenDpr_%u", aUserContextId);
++  // The preference store carries strings; %.4f round-trips every ratio a browser reports.
++  nsString value;
++  value.AppendPrintf("%.4f", aValue);
++  RoverfoxStorageManager::PutString(key, value);
++}
++
++/* static */ bool
++ScreenDimensionManager::GetDevicePixelRatio(uint32_t aUserContextId, double& aOut) {
++  nsString key;
++  key.AppendPrintf("screenDpr_%u", aUserContextId);
++  nsString value;
++  if (!RoverfoxStorageManager::GetString(key, value)) {
++    return false;
++  }
++  nsresult rv;
++  aOut = value.ToDouble(&rv);
++  return NS_SUCCEEDED(rv) && aOut > 0.0;
++}
++
++/* static */ void
++ScreenDimensionManager::SetAvailRect(uint32_t aUserContextId, int32_t aLeft, int32_t aTop,
++                                     int32_t aWidth, int32_t aHeight) {
++  nsString leftKey, topKey, widthKey, heightKey;
++  leftKey.AppendPrintf("screenAvailLeft_%u", aUserContextId);
++  topKey.AppendPrintf("screenAvailTop_%u", aUserContextId);
++  widthKey.AppendPrintf("screenAvailWidth_%u", aUserContextId);
++  heightKey.AppendPrintf("screenAvailHeight_%u", aUserContextId);
++  RoverfoxStorageManager::PutUint(leftKey, static_cast<uint32_t>(aLeft));
++  RoverfoxStorageManager::PutUint(topKey, static_cast<uint32_t>(aTop));
++  RoverfoxStorageManager::PutUint(widthKey, static_cast<uint32_t>(aWidth));
++  RoverfoxStorageManager::PutUint(heightKey, static_cast<uint32_t>(aHeight));
++}
++
++/* static */ bool
++ScreenDimensionManager::GetAvailRect(uint32_t aUserContextId, int32_t* aLeft, int32_t* aTop,
++                                     int32_t* aWidth, int32_t* aHeight) {
++  nsString leftKey, topKey, widthKey, heightKey;
++  leftKey.AppendPrintf("screenAvailLeft_%u", aUserContextId);
++  topKey.AppendPrintf("screenAvailTop_%u", aUserContextId);
++  widthKey.AppendPrintf("screenAvailWidth_%u", aUserContextId);
++  heightKey.AppendPrintf("screenAvailHeight_%u", aUserContextId);
++
++  uint32_t left = 0, top = 0, width = 0, height = 0;
++  RoverfoxStorageManager::GetUint(leftKey, left);
++  RoverfoxStorageManager::GetUint(topKey, top);
++  RoverfoxStorageManager::GetUint(widthKey, width);
++  RoverfoxStorageManager::GetUint(heightKey, height);
++
++  if (width > 0 && height > 0) {
++    *aLeft = static_cast<int32_t>(left);
++    *aTop = static_cast<int32_t>(top);
++    *aWidth = static_cast<int32_t>(width);
++    *aHeight = static_cast<int32_t>(height);
++    return true;
++  }
++  return false;
++}
++
+ /* static */ nsString
+ ScreenDimensionManager::DisabledKeyForUserContext(uint32_t userContextId) {
+   nsString key;
+--- a/dom/webidl/Window.webidl
++++ b/dom/webidl/Window.webidl
+@@ -935,6 +935,18 @@
+ partial interface Window {
+   [Throws, Func="mozilla::dom::ScreenDimensionManager::IsFunctionEnabledForWebIDL"]
+   undefined setScreenColorDepth(long colorDepth);
++};
++
++// Device pixel ratio for per-context screen spoofing
++partial interface Window {
++  [Throws, Func="mozilla::dom::ScreenDimensionManager::IsFunctionEnabledForWebIDL"]
++  undefined setDevicePixelRatio(double dpr);
++};
++
++// Available screen rectangle for per-context screen spoofing
++partial interface Window {
++  [Throws, Func="mozilla::dom::ScreenDimensionManager::IsFunctionEnabledForWebIDL"]
++  undefined setScreenAvailRect(long left, long top, long width, long height);
+ };
+ 
+ partial interface Window {
+--- a/dom/base/nsGlobalWindowInner.h
++++ b/dom/base/nsGlobalWindowInner.h
+@@ -680,6 +680,9 @@
+   // Screen dimension methods for per-context screen spoofing
+   void SetScreenDimensions(int32_t aWidth, int32_t aHeight, mozilla::ErrorResult& aRv);
+   void SetScreenColorDepth(int32_t aColorDepth, mozilla::ErrorResult& aRv);
++  void SetDevicePixelRatio(double aDpr, mozilla::ErrorResult& aRv);
++  void SetScreenAvailRect(int32_t aLeft, int32_t aTop, int32_t aWidth, int32_t aHeight,
++                          mozilla::ErrorResult& aRv);
+ 
+   void GetWebExposedLocales(nsTArray<nsString>& aLocales);
+ 
+--- a/dom/base/nsGlobalWindowInner.cpp
++++ b/dom/base/nsGlobalWindowInner.cpp
+@@ -3802,6 +3802,12 @@
+ double nsGlobalWindowInner::GetDevicePixelRatio(CallerType aCallerType,
+                                                 ErrorResult& aError) {
+   ENSURE_ACTIVE_DOCUMENT(aError, 0.0);
++  // Per-container ratio, provisioned with the browsing space's machine.
++  double stored = 0.0;
++  if (ScreenDimensionManager::GetDevicePixelRatio(
++          ScreenDimensionManager::GetUserContextIdFromWindow(this), stored)) {
++    return stored;
++  }
+   if (auto value = MaskConfig::GetDouble("window.devicePixelRatio"))
+     return value.value();
+ 
+@@ -7757,10 +7763,56 @@
+       JS::Rooted<JS::Value> undef(cx, JS::UndefinedValue());
+       JS_SetProperty(cx, global, "setScreenColorDepth", undef);
+       JS_DeleteProperty(cx, global, "setScreenColorDepth");
++    }
++  }
++}
++
++void nsGlobalWindowInner::SetDevicePixelRatio(double aDpr, ErrorResult& aRv) {
++  uint32_t userContextId = ScreenDimensionManager::GetUserContextIdFromWindow(this);
++
++  if (aDpr <= 0.0) {
++    aRv.ThrowTypeError("Device pixel ratio must be positive");
++    return;
++  }
++
++  ScreenDimensionManager::SetDevicePixelRatio(userContextId, aDpr);
++  ScreenDimensionManager::DisableFunction(userContextId);
++
++  // Self-destruct: set to undefined first to bust IC/shape caches on ARM64.
++  if (JSContext* cx = nsContentUtils::GetCurrentJSContext()) {
++    JS::Rooted<JSObject*> global(cx, JS::CurrentGlobalOrNull(cx));
++    if (global) {
++      JS::Rooted<JS::Value> undef(cx, JS::UndefinedValue());
++      JS_SetProperty(cx, global, "setDevicePixelRatio", undef);
++      JS_DeleteProperty(cx, global, "setDevicePixelRatio");
+     }
+   }
+ }
+ 
++void nsGlobalWindowInner::SetScreenAvailRect(int32_t aLeft, int32_t aTop,
++                                              int32_t aWidth, int32_t aHeight,
++                                              ErrorResult& aRv) {
++  uint32_t userContextId = ScreenDimensionManager::GetUserContextIdFromWindow(this);
++
++  if (aWidth <= 0 || aHeight <= 0) {
++    aRv.ThrowTypeError("Available screen size must be positive");
++    return;
++  }
++
++  ScreenDimensionManager::SetAvailRect(userContextId, aLeft, aTop, aWidth, aHeight);
++  ScreenDimensionManager::DisableFunction(userContextId);
++
++  // Self-destruct: set to undefined first to bust IC/shape caches on ARM64.
++  if (JSContext* cx = nsContentUtils::GetCurrentJSContext()) {
++    JS::Rooted<JSObject*> global(cx, JS::CurrentGlobalOrNull(cx));
++    if (global) {
++      JS::Rooted<JS::Value> undef(cx, JS::UndefinedValue());
++      JS_SetProperty(cx, global, "setScreenAvailRect", undef);
++      JS_DeleteProperty(cx, global, "setScreenAvailRect");
++    }
++  }
++}
++
+ Worklet* nsGlobalWindowInner::GetPaintWorklet(ErrorResult& aRv) {
+   if (!mPaintWorklet) {
+     nsIPrincipal* principal = GetPrincipal();
+--- a/dom/base/nsScreen.cpp
++++ b/dom/base/nsScreen.cpp
+@@ -127,19 +127,16 @@
+ }
+ 
+ CSSIntRect nsScreen::GetAvailRect() {
+-  // Check for per-context screen avail dimensions first
++  // Per-container available rectangle, provisioned with the browsing space's machine.
+   if (nsPIDOMWindowOuter* outer = GetOuter()) {
+     if (nsPIDOMWindowInner* inner = outer->GetCurrentInnerWindow()) {
+       nsGlobalWindowInner* win = nsGlobalWindowInner::Cast(inner);
+       if (win) {
+         uint32_t userContextId = mozilla::dom::ScreenDimensionManager::GetUserContextIdFromWindow(win);
+-        int32_t w = 0, h = 0;
+-        if (mozilla::dom::ScreenDimensionManager::GetDimensions(userContextId, &w, &h)) {
+-          int32_t availTop = 25;
+-          if (auto top = MaskConfig::GetInt32("screen.availTop"); top.has_value()) {
+-            availTop = top.value();
+-          }
+-          return {0, availTop, w, h - availTop};
++        int32_t left = 0, top = 0, width = 0, height = 0;
++        if (mozilla::dom::ScreenDimensionManager::GetAvailRect(
++                userContextId, &left, &top, &width, &height)) {
++          return {left, top, width, height};
+         }
+       }
+     }

@@ -20,6 +20,7 @@ FONT_PROFILES="$ROOT/patches/12-font-profiles.patch"
 DESKTOP_API_STUBS="$ROOT/patches/13-desktop-api-stubs.patch"
 SYSTEM_COLORS="$ROOT/patches/14-system-colors.patch"
 PRINTABLE_KEYDOWN="$ROOT/patches/15-printable-keydown.patch"
+PER_CONTEXT_IDENTITY="$ROOT/patches/16-per-context-identity.patch"
 FIREFOX_REPO="https://hg.mozilla.org/releases/mozilla-release"
 
 if [[ "${1:-}" == "--fresh" ]]; then
@@ -84,6 +85,9 @@ patch -p1 -i "$SYSTEM_COLORS"
 
 echo "Applying printable native keydown support"
 patch -p1 -i "$PRINTABLE_KEYDOWN"
+
+echo "Applying per-context identity support"
+patch -p1 -i "$PER_CONTEXT_IDENTITY"
 
 echo "Installing mozconfig"
 cp "$ROOT/mozconfig" mozconfig
